@@ -1,0 +1,328 @@
+openapi: 3.0.3
+info:
+  title: Task Management API
+  description: >
+    A clean, production-style REST API for managing tasks, built with Go,
+    Gin, PostgreSQL and GORM. This spec is embedded into the compiled
+    binary (see internal/docs/docs.go) and served live at GET /docs
+    (interactive Swagger UI) and GET /docs/openapi.yaml (raw spec).
+  version: "1.0.0"
+servers:
+  - url: http://localhost:8080
+    description: Local / docker-compose
+tags:
+  - name: auth
+  - name: tasks
+  - name: health
+
+paths:
+  /health/live:
+    get:
+      tags: [health]
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Process is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+
+  /health/ready:
+    get:
+      tags: [health]
+      summary: Readiness probe (checks database connectivity)
+      responses:
+        "200":
+          description: Ready to serve traffic
+        "503":
+          description: Database unreachable
+
+  /api/v1/register:
+    post:
+      tags: [auth]
+      summary: Register a new user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/AuthResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "409": { $ref: "#/components/responses/ConflictError" }
+        "429": { $ref: "#/components/responses/TooManyRequestsError" }
+
+  /api/v1/login:
+    post:
+      tags: [auth]
+      summary: Authenticate an existing user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/AuthResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/UnauthorizedError" }
+        "429": { $ref: "#/components/responses/TooManyRequestsError" }
+
+  /api/v1/tasks:
+    post:
+      tags: [tasks]
+      summary: Create a task
+      description: >
+        Persists the task and asynchronously fires a "task created"
+        notification (goroutine + channel + background worker — see
+        internal/notifier); the response is returned without waiting for
+        that notification to be processed.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateTaskRequest" }
+      responses:
+        "201":
+          description: >
+            Task created. The Location header points at the new
+            resource's canonical URL, per REST convention.
+          headers:
+            Location:
+              schema: { type: string }
+              description: "/api/v1/tasks/{id} of the newly created task"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/UnauthorizedError" }
+        "429": { $ref: "#/components/responses/TooManyRequestsError" }
+    get:
+      tags: [tasks]
+      summary: List the authenticated user's tasks
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [pending, in_progress, completed] }
+        - in: query
+          name: search
+          description: Case-insensitive substring match over title + description
+          schema: { type: string }
+        - in: query
+          name: sort_by
+          description: >
+            Column to sort by. Validated against a fixed whitelist in both
+            the service and repository layers before it can reach the SQL
+            ORDER BY clause — see docs/architecture.md.
+          schema:
+            type: string
+            enum: [created_at, updated_at, title, status]
+            default: created_at
+        - in: query
+          name: order
+          schema: { type: string, enum: [asc, desc], default: desc }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 20, maximum: 100 }
+        - in: query
+          name: offset
+          schema: { type: integer, default: 0 }
+      responses:
+        "200":
+          description: A page of tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Task" }
+                  meta:
+                    type: object
+                    properties:
+                      total: { type: integer }
+                      limit: { type: integer }
+                      offset: { type: integer }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/UnauthorizedError" }
+        "429": { $ref: "#/components/responses/TooManyRequestsError" }
+
+  /api/v1/tasks/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [tasks]
+      summary: Get a task by ID
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The task
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/UnauthorizedError" }
+        "404": { $ref: "#/components/responses/NotFoundError" }
+    patch:
+      tags: [tasks]
+      summary: Partially update a task
+      description: >
+        PATCH, not PUT: the request body may contain any subset of
+        title/description/status, which is merged into the existing
+        resource. PUT is reserved for a full replacement, which a partial
+        body cannot provide.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateTaskRequest" }
+      responses:
+        "200":
+          description: The updated task
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/UnauthorizedError" }
+        "404": { $ref: "#/components/responses/NotFoundError" }
+    delete:
+      tags: [tasks]
+      summary: Delete a task
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/UnauthorizedError" }
+        "404": { $ref: "#/components/responses/NotFoundError" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 72 }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+
+    AuthResponse:
+      type: object
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, example: Bearer }
+        expires_in: { type: integer, example: 3600 }
+        user: { $ref: "#/components/schemas/User" }
+
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        created_at: { type: string, format: date-time }
+
+    CreateTaskRequest:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 255 }
+        description: { type: string, maxLength: 2000 }
+        status: { type: string, enum: [pending, in_progress, completed] }
+
+    UpdateTaskRequest:
+      type: object
+      properties:
+        title: { type: string, minLength: 1, maxLength: 255 }
+        description: { type: string, maxLength: 2000 }
+        status: { type: string, enum: [pending, in_progress, completed] }
+
+    Task:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        status: { type: string, enum: [pending, in_progress, completed] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+
+  responses:
+    ValidationError:
+      description: Request failed validation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UnauthorizedError:
+      description: Missing, invalid or expired credentials
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFoundError:
+      description: Resource not found (or not owned by the caller)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ConflictError:
+      description: Resource already exists
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooManyRequestsError:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          schema: { type: integer }
+          description: Seconds to wait before retrying
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

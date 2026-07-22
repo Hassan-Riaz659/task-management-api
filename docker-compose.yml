@@ -1,0 +1,97 @@
+services:
+  # One-shot migration runner. Applies every versioned SQL file under
+  # ./migrations (see migrations/README.md) using the official
+  # golang-migrate image — no extra Go dependency in our own module, and
+  # no manual `migrate` command for a human to run. `api` below waits for
+  # this container to exit with status 0 before it starts, so
+  # `docker compose up` alone is enough to end up with a fully migrated
+  # database and zero manual steps.
+  migrate:
+    image: migrate/migrate:v4.17.1
+    container_name: task-management-migrate
+    volumes:
+      - ./migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgres://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-task_management}?sslmode=disable"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - task-management-net
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: task-management-api
+    ports:
+      - "${SERVER_PORT:-8080}:8080"
+    environment:
+      APP_NAME: ${APP_NAME:-task-management-api}
+      # Defaults to "production" here (unlike a bare `go run` locally,
+      # where internal/config.go defaults to "development"): schema
+      # migrations in this compose stack are handled by the dedicated
+      # `migrate` service above, not GORM's AutoMigrate, which is exactly
+      # the reviewed/versioned-migration behavior a real production
+      # deployment wants (see migrations/README.md). Override with
+      # APP_ENV=development in your .env if you want verbose GORM query
+      # logging locally.
+      APP_ENV: ${APP_ENV:-production}
+      SERVER_PORT: 8080
+      SERVER_REQUEST_TIMEOUT_SECONDS: ${SERVER_REQUEST_TIMEOUT_SECONDS:-10}
+      SERVER_TRUSTED_PROXIES: ${SERVER_TRUSTED_PROXIES:-}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${DB_NAME:-task_management}
+      DB_SSLMODE: disable
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set — see .env.example}
+      JWT_ACCESS_TOKEN_TTL_SECONDS: ${JWT_ACCESS_TOKEN_TTL_SECONDS:-3600}
+      JWT_ISSUER: ${JWT_ISSUER:-task-management-api}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-*}
+      NOTIFIER_BUFFER_SIZE: ${NOTIFIER_BUFFER_SIZE:-100}
+      NOTIFIER_ENQUEUE_TIMEOUT_SECONDS: ${NOTIFIER_ENQUEUE_TIMEOUT_SECONDS:-2}
+      RATE_LIMIT_GLOBAL_RPS: ${RATE_LIMIT_GLOBAL_RPS:-10}
+      RATE_LIMIT_GLOBAL_BURST: ${RATE_LIMIT_GLOBAL_BURST:-20}
+      RATE_LIMIT_AUTH_RPS: ${RATE_LIMIT_AUTH_RPS:-1}
+      RATE_LIMIT_AUTH_BURST: ${RATE_LIMIT_AUTH_BURST:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - task-management-net
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: task-management-postgres
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_NAME:-task_management}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-task_management}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - task-management-net
+
+volumes:
+  postgres_data:
+
+networks:
+  task-management-net:
+    driver: bridge

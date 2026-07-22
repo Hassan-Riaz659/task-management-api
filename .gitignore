@@ -1,0 +1,19 @@
+# Environment
+.env
+
+# Build artifacts
+/bin/
+/task-management-api
+/api
+
+# Go
+*.test
+*.out
+vendor/
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
